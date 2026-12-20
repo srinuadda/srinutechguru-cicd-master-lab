@@ -1,30 +1,25 @@
 pipeline {
     agent any
 
-    // Matches: Manage Jenkins -> Tools
     tools {
         jdk 'JDK17'
         maven 'Maven3'
     }
 
     environment {
-        // 1. Git Repository (CHANGE if you fork/rename the repo)
         GIT_REPO_URL    = 'https://github.com/srinuadda/srinutechguru-cicd-master-lab.git'
         GIT_BRANCH      = 'master'
         PROJECT_DIR     = 'p01-maven-war-tomcat11'
 
-        // 2. Maven & App Metadata
         MAVEN_OPTS      = '-Xms512m -Xmx2048m'
         APP_NAME        = 'sample-maven-web-application-2026'
         APP_VERSION     = "1.0.${env.BUILD_NUMBER}"
 
-        // 3. Local Service Endpoints (CHANGE if ports or hostnames differ)
         SONAR_URL       = 'http://localhost:9000'
         NEXUS_URL       = 'http://localhost:8081'
         NEXUS_REPO      = 'maven-releases'
         NEXUS_GROUP_ID  = 'com.srinutechguru'
 
-        // 4. Tomcat 11 Paths (Apple Silicon Homebrew default)
         TOMCAT_URL      = 'http://localhost:8088'
         TOMCAT_CONTEXT  = "/${APP_NAME}"
         TOMCAT_HOME     = '/opt/homebrew/opt/tomcat/libexec'
@@ -46,11 +41,11 @@ pipeline {
             }
         }
 
-        stage('2. Maven Build & Unit Tests') {
+        stage('2. Maven Build, Unit Tests & JaCoCo') {
             steps {
                 dir("${PROJECT_DIR}") {
-                    echo "Building WAR artifact inside ${PROJECT_DIR}..."
-                    sh 'mvn clean package -DskipTests=false'
+                    echo "Building WAR artifact and generating JaCoCo report inside ${PROJECT_DIR}..."
+                    sh 'mvn clean verify -DskipTests=false'
                 }
             }
             post {
@@ -63,15 +58,15 @@ pipeline {
         stage('3. SonarQube Scan & Quality Gate') {
             steps {
                 dir("${PROJECT_DIR}") {
-                    // Matches: Manage Jenkins -> System -> SonarQube servers -> Name: SonarQube-Local
                     withSonarQubeEnv('SonarQube-Local') {
                         sh """
-                            mvn org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
+                            mvn org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar \
                               -Dsonar.projectKey=${APP_NAME} \
                               -Dsonar.projectName=${APP_NAME} \
                               -Dsonar.host.url=${SONAR_URL} \
+                              -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml \
                               -Dsonar.qualitygate.wait=true \
-                              -Dsonar.qualitygate.timeout=180 || true
+                              -Dsonar.qualitygate.timeout=180
                         """
                     }
                 }
@@ -94,7 +89,6 @@ pipeline {
                     echo "Uploading ${env.BUILT_WAR} to Nexus 3 (${NEXUS_REPO})..."
                 }
 
-                // Matches: Manage Jenkins -> Credentials -> ID: nexus-creds
                 withCredentials([usernamePassword(
                     credentialsId: 'nexus-creds',
                     usernameVariable: 'NEXUS_USER',
