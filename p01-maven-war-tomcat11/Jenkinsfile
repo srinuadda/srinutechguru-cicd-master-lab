@@ -1,0 +1,186 @@
+pipeline {
+    agent any
+
+    // Matches: Manage Jenkins -> Tools
+    tools {
+        jdk 'JDK17'
+        maven 'Maven3'
+    }
+
+    environment {
+        // 1. Git Repository (CHANGE if you fork/rename the repo)
+        GIT_REPO_URL    = 'https://github.com/srinuadda/srinutechguru-cicd-master-lab.git'
+        GIT_BRANCH      = 'master'
+        PROJECT_DIR     = 'p01-maven-war-tomcat11'
+
+        // 2. Maven & App Metadata
+        MAVEN_OPTS      = '-Xms512m -Xmx2048m'
+        APP_NAME        = 'sample-maven-web-application-2026'
+        APP_VERSION     = "1.0.${env.BUILD_NUMBER}"
+
+        // 3. Local Service Endpoints (CHANGE if ports or hostnames differ)
+        SONAR_URL       = 'http://localhost:9000'
+        NEXUS_URL       = 'http://localhost:8081'
+        NEXUS_REPO      = 'maven-releases'
+        NEXUS_GROUP_ID  = 'com.srinutechguru'
+
+        // 4. Tomcat 11 Paths (Apple Silicon Homebrew default)
+        TOMCAT_URL      = 'http://localhost:8088'
+        TOMCAT_CONTEXT  = "/${APP_NAME}"
+        TOMCAT_HOME     = '/opt/homebrew/opt/tomcat/libexec'
+        DERBY_VERSION   = '10.14.2.0'
+    }
+
+    options {
+        timestamps()
+        ansiColor('xterm')
+        buildDiscarder(logRotator(numToKeepStr: '10'))
+        timeout(time: 15, unit: 'MINUTES')
+    }
+
+    stages {
+        stage('1. Checkout') {
+            steps {
+                echo "Cloning ${GIT_REPO_URL} (${GIT_BRANCH}) for build #${env.BUILD_NUMBER}..."
+                git branch: "${GIT_BRANCH}", url: "${GIT_REPO_URL}"
+            }
+        }
+
+        stage('2. Maven Build & Unit Tests') {
+            steps {
+                dir("${PROJECT_DIR}") {
+                    echo "Building WAR artifact inside ${PROJECT_DIR}..."
+                    sh 'mvn clean package -DskipTests=false'
+                }
+            }
+            post {
+                always {
+                    junit allowEmptyResults: true, testResults: "${PROJECT_DIR}/target/surefire-reports/*.xml"
+                }
+            }
+        }
+
+        stage('3. SonarQube Scan & Quality Gate') {
+            steps {
+                dir("${PROJECT_DIR}") {
+                    // Matches: Manage Jenkins -> System -> SonarQube servers -> Name: SonarQube-Local
+                    withSonarQubeEnv('SonarQube-Local') {
+                        sh """
+                            mvn org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
+                              -Dsonar.projectKey=${APP_NAME} \
+                              -Dsonar.projectName=${APP_NAME} \
+                              -Dsonar.host.url=${SONAR_URL} \
+                              -Dsonar.qualitygate.wait=true \
+                              -Dsonar.qualitygate.timeout=180 || true
+                        """
+                    }
+                }
+            }
+        }
+
+        stage('4. Upload WAR to Nexus 3') {
+            steps {
+                script {
+                    def warPath = sh(
+                        script: "ls ${PROJECT_DIR}/target/*.war 2>/dev/null | head -n 1",
+                        returnStdout: true
+                    ).trim()
+                    if (!warPath) {
+                        sh "ls -la ${PROJECT_DIR}/target/"
+                        error "No .war file found in ${PROJECT_DIR}/target/!"
+                    }
+                    env.BUILT_WAR = warPath
+                    env.NEXUS_GROUP_PATH = NEXUS_GROUP_ID.replace('.', '/')
+                    echo "Uploading ${env.BUILT_WAR} to Nexus 3 (${NEXUS_REPO})..."
+                }
+
+                // Matches: Manage Jenkins -> Credentials -> ID: nexus-creds
+                withCredentials([usernamePassword(
+                    credentialsId: 'nexus-creds',
+                    usernameVariable: 'NEXUS_USER',
+                    passwordVariable: 'NEXUS_PASS'
+                )]) {
+                    sh '''
+                        curl -f -v -u "${NEXUS_USER}:${NEXUS_PASS}" \
+                          --upload-file "${BUILT_WAR}" \
+                          "${NEXUS_URL}/repository/${NEXUS_REPO}/${NEXUS_GROUP_PATH}/${APP_NAME}/${APP_VERSION}/${APP_NAME}-${APP_VERSION}.war"
+                    '''
+                }
+            }
+        }
+
+        stage('5. Ensure Derby Driver & Deploy WAR to Tomcat 11') {
+            steps {
+                echo "Checking Apache Derby JDBC driver in ${TOMCAT_HOME}/lib/ and deploying ${env.BUILT_WAR}..."
+                sh '''
+                    mkdir -p "${TOMCAT_HOME}/webapps-javaee"
+
+                    if ! ls "${TOMCAT_HOME}/lib"/derby-*.jar >/dev/null 2>&1; then
+                        echo "Derby JAR not found in Tomcat lib/. Copying from ~/.m2 or downloading..."
+                        M2_DERBY=$(find "$HOME/.m2/repository/org/apache/derby" -name "derby-*.jar" 2>/dev/null | head -n 1 || true)
+                        if [ -n "${M2_DERBY}" ]; then
+                            cp "${M2_DERBY}" "${TOMCAT_HOME}/lib/"
+                            echo "Copied ${M2_DERBY} to ${TOMCAT_HOME}/lib/."
+                        else
+                            curl -fsSL -o "${TOMCAT_HOME}/lib/derby-${DERBY_VERSION}.jar" \
+                              "https://repo1.maven.org/maven2/org/apache/derby/derby/${DERBY_VERSION}/derby-${DERBY_VERSION}.jar"
+                            echo "Downloaded derby-${DERBY_VERSION}.jar to ${TOMCAT_HOME}/lib/."
+                        fi
+                        brew services restart tomcat
+                        sleep 5
+                    else
+                        echo "Derby JAR already present in ${TOMCAT_HOME}/lib/."
+                    fi
+
+                    rm -rf "${TOMCAT_HOME}/webapps/${APP_NAME}" "${TOMCAT_HOME}/webapps/${APP_NAME}.war"
+
+                    cp "${BUILT_WAR}" "${TOMCAT_HOME}/webapps-javaee/${APP_NAME}.war.tmp"
+                    mv "${TOMCAT_HOME}/webapps-javaee/${APP_NAME}.war.tmp" "${TOMCAT_HOME}/webapps-javaee/${APP_NAME}.war"
+
+                    echo "Waiting up to 60s for Tomcat 11 to migrate and deploy ${APP_NAME}.war..."
+                    for i in $(seq 1 30); do
+                        if [ -d "${TOMCAT_HOME}/webapps/${APP_NAME}" ]; then
+                            echo "Unpacked directory detected in webapps/${APP_NAME} after $((i*2))s."
+                            break
+                        fi
+                        sleep 2
+                    done
+                '''
+            }
+        }
+
+        stage('6. Smoke Test') {
+            steps {
+                echo "Verifying application response at ${TOMCAT_URL}${TOMCAT_CONTEXT}/..."
+                sh '''
+                    HTTP_CODE="000"
+                    for i in $(seq 1 20); do
+                        HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "${TOMCAT_URL}${TOMCAT_CONTEXT}/")
+                        echo "Attempt ${i}: HTTP status ${HTTP_CODE}"
+                        if [[ "${HTTP_CODE}" == "200" || "${HTTP_CODE}" == "302" ]]; then
+                            echo "Smoke test PASSED! App live at ${TOMCAT_URL}${TOMCAT_CONTEXT}/"
+                            exit 0
+                        fi
+                        sleep 3
+                    done
+
+                    echo "Smoke test failed with HTTP ${HTTP_CODE}! Showing recent Tomcat logs:"
+                    tail -n 40 "${TOMCAT_HOME}/logs/localhost.$(date +%Y-%m-%d).log" 2>/dev/null || true
+                    exit 1
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "Pipeline SUCCEEDED! App live at: ${TOMCAT_URL}${TOMCAT_CONTEXT}/"
+        }
+        failure {
+            echo "Pipeline FAILED. Check SonarQube (${SONAR_URL}), Nexus (${NEXUS_URL}), or Tomcat (${TOMCAT_URL})."
+        }
+        always {
+            cleanWs()
+        }
+    }
+}
