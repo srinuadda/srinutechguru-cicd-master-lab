@@ -1,0 +1,28 @@
+# ==============================================================================
+# .env.example — SAFE TEMPLATE WITH DUMMY VALUES (OK to commit to GitHub)
+# Copy to `.env` locally:  cp .env.example .env
+# NEVER commit your real `.env` file with actual tokens or passwords!
+# ==============================================================================
+
+APP_NAME=sample-maven-web-application-2026
+APP_VERSION=1.0.1
+
+# SonarQube (Local)
+SONAR_URL=http://localhost:9000
+SONAR_TOKEN=squ_DUMMY_REPLACE_WITH_REAL_TOKEN_1234567890
+
+# Nexus 3 Artifact Repository (Local)
+NEXUS_URL=http://localhost:8081
+NEXUS_REPO=maven-releases
+NEXUS_GROUP_ID=com.srinutechguru
+NEXUS_USER=dummy_jenkins_uploader
+NEXUS_PASS=DUMMY_CHANGE_ME_STRONG_PASSWORD
+
+# Apache Tomcat 11 (Homebrew macOS)
+TOMCAT_URL=http://localhost:8088
+TOMCAT_CONTEXT=/sample-maven-web-application-2026
+TOMCAT_HOME=/opt/homebrew/opt/tomcat/libexec
+DERBY_VERSION=10.14.2.0
+
+# Optional Alerting (Leave dummy in Git)
+SLACK_BOT_TOKEN=REPLACE_WITH_YOUR_SLACK_BOT_TOKEN
