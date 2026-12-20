@@ -1,0 +1,7 @@
+target/
+*.war
+*.jar
+*.log
+.env
+*-secret.yaml
+.DS_Store
